@@ -1,0 +1,62 @@
+{
+  "name": "diff-definition-vscode",
+  "displayName": "Diff Definition",
+  "description": "diff에서 F12(정의로 이동)를 누르면 이동한 파일도 같은 기준의 diff로 엽니다 — GitLens 비교, GitHub PR, Git diff",
+  "version": "0.1.0",
+  "publisher": "leewonchan14",
+  "license": "MIT",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/Leewonchan14/diff-definition-vscode.git"
+  },
+  "engines": {
+    "vscode": "^1.90.0"
+  },
+  "categories": [
+    "Other"
+  ],
+  "keywords": [
+    "diff",
+    "definition",
+    "gitlens",
+    "review",
+    "pull request"
+  ],
+  "main": "./dist/extension.js",
+  "extensionKind": [
+    "workspace"
+  ],
+  "extensionDependencies": [
+    "vscode.git"
+  ],
+  "contributes": {
+    "commands": [
+      {
+        "command": "diffDefinition.go",
+        "title": "Go to Definition in Diff",
+        "category": "Diff Definition"
+      }
+    ],
+    "keybindings": [
+      {
+        "command": "diffDefinition.go",
+        "key": "f12",
+        "when": "isInDiffEditor && editorTextFocus"
+      }
+    ]
+  },
+  "scripts": {
+    "build": "node esbuild.mjs",
+    "typecheck": "tsc -p tsconfig.json --noEmit",
+    "test": "npm run build && node tests/integration/run.mjs",
+    "package:vsix": "npm run build && vsce package --no-dependencies --out dist/diff-definition-vscode-0.1.0.vsix"
+  },
+  "devDependencies": {
+    "@types/node": "^24.0.0",
+    "@types/vscode": "~1.90.0",
+    "@vscode/test-electron": "^2.5.2",
+    "@vscode/vsce": "^3.6.2",
+    "esbuild": "^0.25.0",
+    "typescript": "^5.9.0"
+  }
+}
