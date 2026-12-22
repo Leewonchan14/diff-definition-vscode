@@ -43,6 +43,8 @@ function sideUri(side: vscode.Uri, revision: string | null, target: vscode.Uri, 
   return side.with({ path: target.path, query: JSON.stringify({ ...query, path: relative }) });
 }
 
+const sleep = (ms: number) => new Promise(resolve => setTimeout(resolve, ms));
+
 async function read(uri: vscode.Uri): Promise<vscode.TextDocument | undefined> {
   try {
     return await vscode.workspace.openTextDocument(uri);
@@ -69,7 +71,7 @@ function label(revision: string | null): string {
 
 interface Target {
   uri: vscode.Uri;
-  start: vscode.Position;
+  range: vscode.Range;
 }
 
 interface DiffContext {
@@ -113,13 +115,13 @@ async function diffContext(): Promise<DiffContext | 'native' | undefined> {
   return { diff, left, right, git, source: source.uri, position };
 }
 
-async function lookUp(command: string, { source, position }: DiffContext): Promise<Target[]> {
-  const found = await vscode.commands.executeCommand<(vscode.Location | vscode.LocationLink)[]>(command, source, position);
+async function lookUp(provider: string, { source, position }: DiffContext): Promise<Target[]> {
+  const found = await vscode.commands.executeCommand<(vscode.Location | vscode.LocationLink)[]>(provider, source, position);
   const targets = new Map<string, Target>();
   for (const item of found ?? []) {
     const uri = 'targetUri' in item ? item.targetUri : item.uri;
-    const { start } = 'targetUri' in item ? (item.targetSelectionRange ?? item.targetRange) : item.range;
-    targets.set(`${uri}#${start.line}`, { uri, start });
+    const range = 'targetUri' in item ? (item.targetSelectionRange ?? item.targetRange) : item.range;
+    targets.set(`${uri}#${range.start.line}:${range.start.character}`, { uri, range });
   }
   return [...targets.values()];
 }
@@ -134,8 +136,9 @@ async function sidesOf(uri: vscode.Uri, { left, right, git }: DiffContext) {
   return { disk, after };
 }
 
-async function open({ uri, start }: Target, context: DiffContext): Promise<void> {
+async function open({ uri, range }: Target, context: DiffContext): Promise<void> {
   const { diff, left, right, git } = context;
+  const { start } = range;
   const sameFile = uri.path === diff.modified.path;
   // Like the built-in command: pin the current tab, otherwise Go Back loses it.
   if (!sameFile) await vscode.commands.executeCommand('workbench.action.keepEditor');
@@ -158,55 +161,124 @@ async function open({ uri, start }: Target, context: DiffContext): Promise<void>
   );
 }
 
-/** Lists the targets, files that open as a diff first. */
-async function pick(targets: Target[], title: string, context: DiffContext): Promise<Target | undefined> {
-  const files = new Map(targets.map(({ uri }) => [uri.toString(), uri]));
-  const lines = new Map<string, { changed: boolean; document?: vscode.TextDocument }>();
-  await Promise.all(
-    [...files].map(async ([key, uri]) => {
-      const sides = await sidesOf(uri, context);
-      lines.set(key, { changed: !!sides, document: sides?.disk ?? (await read(uri)) });
-    }),
-  );
-
-  const items = targets
-    .map(target => {
-      const { changed, document } = lines.get(target.uri.toString())!;
-      const where = `${vscode.workspace.asRelativePath(target.uri)}:${target.start.line + 1}`;
-      return { label: document?.lineAt(target.start.line).text.trim() || where, description: where, target, changed };
-    })
-    .sort(
-      (a, b) =>
-        Number(b.changed) - Number(a.changed) ||
-        a.target.uri.path.localeCompare(b.target.uri.path) ||
-        a.target.start.line - b.target.start.line,
-    );
-  const group = (name: string, changed: boolean) => {
-    const members = items.filter(item => item.changed === changed);
-    return members.length ? [{ label: name, kind: vscode.QuickPickItemKind.Separator }, ...members] : [];
-  };
-  const picked = await vscode.window.showQuickPick([...group('변경된 파일 (diff로 열기)', true), ...group('변경 없는 파일', false)], {
-    title: `${title} ${items.length}개`,
-    matchOnDescription: true,
-  });
-  return picked && 'target' in picked ? picked.target : undefined;
+/** A references peek that is open on top of a diff. */
+interface Peek {
+  context: DiffContext;
+  targets: Target[];
+  viewColumn: vscode.ViewColumn;
+  /** Files that already had a tab, which must survive. */
+  openBefore: Set<string>;
+  /** Editors on screen before the peek: anything new without a column is its preview. */
+  editorsBefore: Set<vscode.TextEditor>;
+  /** Whether that preview has been on screen, and when it went away. */
+  shown?: boolean;
+  closedAt?: number;
 }
 
-async function go(provider: string, fallback: string, title: string): Promise<void> {
+let peek: Peek | undefined;
+
+const isDiff = (input: unknown, { diff }: DiffContext) =>
+  input instanceof vscode.TabInputTextDiff &&
+  input.original.toString() === diff.original.toString() &&
+  input.modified.toString() === diff.modified.toString();
+
+/** Runs VS Code's own command. It opens the chosen file as a plain editor, which followPeek() turns into a diff. */
+async function showPeek(command: string, targets: Target[], context: DiffContext): Promise<void> {
+  const tabs = vscode.window.tabGroups.all.flatMap(group => group.tabs);
+  peek = {
+    context,
+    targets,
+    viewColumn: vscode.window.tabGroups.activeTabGroup.viewColumn,
+    editorsBefore: new Set(vscode.window.visibleTextEditors),
+    openBefore: new Set(tabs.flatMap(({ input }) => (input instanceof vscode.TabInputText ? [input.uri.toString()] : []))),
+  };
+  await vscode.commands.executeCommand(command);
+}
+
+/** Language servers ignore the read-only sides of a diff, so hand VS Code the locations found through the working file. */
+async function peekLocations(document: vscode.TextDocument): Promise<vscode.Location[] | undefined> {
+  if (!peek) return undefined;
+  const { targets, context } = peek;
+  const onRight = document.uri.toString() === context.diff.modified.toString();
+  const disk = onRight ? await read(context.source) : undefined;
+  return targets.map(({ uri, range }) => {
+    // Point into the open diff for its own file: VS Code stays there, and drops duplicates it found itself.
+    const line = disk && uri.path === document.uri.path ? mapLine(disk, range.start.line, document) : undefined;
+    if (line === undefined) return new vscode.Location(uri, range);
+    const down = line - range.start.line;
+    return new vscode.Location(document.uri, new vscode.Range(range.start.translate(down), range.end.translate(down)));
+  });
+}
+
+/** Notices when the peek closes, so that files opened later are left alone. */
+function watchPeek(editors: readonly vscode.TextEditor[]): void {
+  if (!peek) return;
+  const { editorsBefore } = peek;
+  const visible = editors.some(editor => editor.viewColumn === undefined && !editorsBefore.has(editor));
+  if (visible) peek.shown = true;
+  peek.closedAt = visible || !peek.shown ? undefined : (peek.closedAt ?? Date.now());
+}
+
+/** Runs when tabs change while a peek is open; acts once a peeked file has replaced the diff. */
+async function followPeek(): Promise<void> {
+  const group = vscode.window.tabGroups.activeTabGroup;
+  const tab = group.activeTab;
+  if (!peek || !tab || isDiff(tab.input, peek.context)) return;
+  const { context, targets, viewColumn, openBefore, closedAt } = peek;
+  peek = undefined;
+
+  const plain = tab.input instanceof vscode.TabInputText ? tab.input.uri : undefined;
+  const candidates = targets.filter(({ uri }) => uri.toString() === plain?.toString());
+  // Choosing a location closes the peek and opens the file at once. Anything later is the user going elsewhere.
+  if (!plain || !candidates.length || group.viewColumn !== viewColumn || Date.now() - (closedAt ?? Date.now()) > 1000) return;
+  if (!(await sidesOf(plain, context))) return;
+
+  // The cursor arrives slightly after the tab. A double click in the preview may land outside the listed locations.
+  let range: vscode.Range | undefined;
+  for (let i = 0; i < 10; i++) {
+    const editor = vscode.window.activeTextEditor;
+    if (editor?.document.uri.toString() === plain.toString()) {
+      range = editor.selection;
+      if (candidates.some(target => target.range.start.isEqual(editor.selection.start))) break;
+    }
+    await sleep(25);
+  }
+  if (!range || group.activeTab !== tab) return;
+
+  // Step back first, so that Go Back from the new diff leads to this one and not to the plain file.
+  await vscode.commands.executeCommand('workbench.action.navigateBack');
+  for (let i = 0; i < 20 && !isDiff(group.activeTab?.input, context); i++) {
+    await sleep(25);
+  }
+  const active = group.activeTab;
+  if (active !== tab && !isDiff(active?.input, context)) return; // Something else was opened meanwhile.
+  if (!tab.isDirty && !openBefore.has(plain.toString()) && isDiff(group.activeTab?.input, context)) {
+    await vscode.window.tabGroups.close(tab, true);
+  }
+  await open({ uri: plain, range }, context);
+}
+
+async function go(provider: string, command: string, title: string): Promise<void> {
+  peek = undefined;
   const context = await diffContext();
   if (context === 'native') {
-    await vscode.commands.executeCommand(fallback);
+    await vscode.commands.executeCommand(command);
     return;
   }
   if (!context) return;
   const targets = await lookUp(provider, context);
   if (!targets.length) return notify(`${title}를 찾지 못했습니다`);
-  const target = targets.length === 1 ? targets[0] : await pick(targets, title, context);
-  if (target) await open(target, context);
+  if (targets.length === 1) await open(targets[0], context);
+  else await showPeek(command, targets, context);
 }
 
 export function activate(context: vscode.ExtensionContext): void {
+  const readOnlySides = ['git', 'gitlens', 'review'].map(scheme => ({ scheme }));
   context.subscriptions.push(
+    vscode.languages.registerReferenceProvider(readOnlySides, { provideReferences: peekLocations }),
+    vscode.languages.registerDefinitionProvider(readOnlySides, { provideDefinition: peekLocations }),
+    vscode.window.tabGroups.onDidChangeTabs(followPeek),
+    vscode.window.onDidChangeVisibleTextEditors(watchPeek),
     vscode.commands.registerCommand('diffDefinition.go', () =>
       go('vscode.executeDefinitionProvider', 'editor.action.revealDefinition', '정의'),
     ),

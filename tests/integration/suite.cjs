@@ -14,6 +14,58 @@ async function until(what, check) {
   throw new Error(`timed out: ${what}`);
 }
 
+/** Real input for the VS Code window, which also behaves as focused while it is in the background. */
+async function connect() {
+  const page = await until('DevTools', async () => {
+    try {
+      const list = await (await fetch(`http://127.0.0.1:${process.env.DIFFDEF_CDP_PORT}/json/list`)).json();
+      return list.find(item => item.type === 'page' && item.url.includes('workbench'));
+    } catch {
+      return undefined;
+    }
+  });
+  const socket = new WebSocket(page.webSocketDebuggerUrl);
+  await new Promise((resolve, reject) => {
+    socket.onopen = resolve;
+    socket.onerror = reject;
+  });
+  const waiting = new Map();
+  socket.onmessage = ({ data }) => {
+    const { id, result, error } = JSON.parse(data);
+    waiting.get(id)?.(error ? Promise.reject(new Error(error.message)) : result);
+  };
+  let next = 0;
+  const send = (method, params = {}) =>
+    new Promise(resolve => {
+      waiting.set(++next, resolve);
+      socket.send(JSON.stringify({ id: next, method, params }));
+    });
+  await send('Emulation.setFocusEmulationEnabled', { enabled: true });
+
+  const codes = { F12: 123, Enter: 13, Escape: 27, Home: 36, ArrowDown: 40, ArrowLeft: 37, ArrowRight: 39 };
+  return {
+    send,
+    async press(key, modifiers = 0) {
+      const event = { key, code: key, windowsVirtualKeyCode: codes[key], modifiers, ...(key === 'Enter' && { text: '\r' }) };
+      await send('Input.dispatchKeyEvent', { type: 'keyDown', ...event });
+      await send('Input.dispatchKeyEvent', { type: 'keyUp', ...event });
+      await sleep(200);
+    },
+    async evaluate(expression) {
+      const { result, exceptionDetails } = await send('Runtime.evaluate', { expression, returnByValue: true });
+      if (exceptionDetails) throw new Error(exceptionDetails.exception?.description ?? exceptionDetails.text);
+      return result.value;
+    },
+    async doubleClick(point) {
+      const at = { ...point, button: 'left' };
+      for (const clickCount of [1, 2]) {
+        await send('Input.dispatchMouseEvent', { type: 'mousePressed', ...at, clickCount });
+        await send('Input.dispatchMouseEvent', { type: 'mouseReleased', ...at, clickCount });
+      }
+    },
+  };
+}
+
 const input = () => vscode.window.tabGroups.activeTabGroup.activeTab?.input;
 const revision = uri => {
   if (uri.scheme === 'git') return JSON.parse(uri.query).ref;
@@ -35,6 +87,11 @@ function state() {
 exports.run = async () => {
   // Stands in for the GitHub Pull Requests extension, which needs a signed-in account.
   vscode.workspace.registerTextDocumentContentProvider('review', { provideTextDocumentContent: () => 'base' });
+
+  const { send, press, evaluate, doubleClick } = await connect();
+  const shift = 8;
+  const rows = '.reference-zone-widget .ref-tree .monaco-list-row';
+  const peekVisible = () => evaluate(`!!document.querySelector('${rows}')`);
 
   const root = vscode.workspace.workspaceFolders[0].uri;
   const a = vscode.Uri.joinPath(root, 'a.ts');
@@ -67,9 +124,29 @@ exports.run = async () => {
     ['PR-style review URI (stub)', () => run('vscode.diff', review, a), [base, 'file']],
   ];
 
+  /** Focuses the nth reference listed under a file. */
+  const focus = async (name, nth) => {
+    await press('Home');
+    const focused = () => evaluate(`document.querySelector('${rows}.focused')?.textContent`);
+    for (let i = 0; !(await focused())?.startsWith(name); i++) {
+      if (i > 10) throw new Error(`${name} is not in the peek`);
+      await press('ArrowDown');
+    }
+    await press('ArrowLeft');
+    await press('ArrowRight');
+    for (let i = 0; i < nth; i++) await press('ArrowDown');
+    await sleep(500);
+  };
+  const choose = (name, nth) => async () => {
+    await focus(name, nth);
+    await press('Enter');
+  };
+  const plainTabs = () =>
+    vscode.window.tabGroups.activeTabGroup.tabs.filter(tab => tab.input instanceof vscode.TabInputText).map(tab => tab.label);
+
   let failed = 0;
   for (const [name, open, sides] of screens) {
-    const jump = async (call, choose) => {
+    const jump = async (call, act) => {
       await run('workbench.action.closeAllEditors');
       await open();
       await until('diff', () => input() instanceof vscode.TabInputTextDiff && vscode.window.activeTextEditor);
@@ -78,14 +155,13 @@ exports.run = async () => {
       const at = editor.document.positionAt(editor.document.getText().indexOf(call) + 1);
       editor.selection = new vscode.Selection(at, at);
       await sleep(200);
-      if (choose === undefined) {
-        await run('diffDefinition.go');
+      if (act === undefined) {
+        await press('F12');
       } else {
-        const done = run('diffDefinition.references');
-        await sleep(1500);
-        for (let i = 0; i < choose; i++) await run('workbench.action.quickOpenSelectNext');
-        await run('workbench.action.acceptSelectedQuickOpenItem');
-        await done;
+        await press('F12', shift);
+        await until('peek', peekVisible);
+        await sleep(500);
+        await act();
       }
       await sleep(700);
     };
@@ -111,19 +187,52 @@ exports.run = async () => {
         await jump('baz()');
         assert.deepEqual(state(), { file: 'd.ts', text: 'export function baz() { return 3; }', sides: null });
       },
-      // foo: a.ts import, a.ts call, b.ts definition. bar: the same with c.ts, which is unchanged and so listed last.
       'reference in a changed file opens as a diff with the same base': async () => {
-        await jump('foo()', 2);
+        await jump('foo()', choose('b.ts', 1));
+        assert.deepEqual(state(), { file: 'b.ts', text: 'export function foo() { return 2; }', sides });
+        assert.deepEqual(plainTabs(), []);
+        await run('workbench.action.navigateBack');
+        await sleep(700);
+        assert.equal(state().file, 'a.ts');
+        assert.ok(state().sides);
+      },
+      'double click in the peek preview opens a diff': async () => {
+        await jump('foo()', async () => {
+          await focus('b.ts', 1);
+          // "return" in b.ts, which is not one of the references.
+          const point = await evaluate(`(() => {
+            const lines = [...document.querySelectorAll('.reference-zone-widget .preview .view-line')];
+            const word = lines.flatMap(line => [...line.querySelectorAll('span span')]).find(span => span.textContent.includes('return'));
+            const { left, right, top, bottom } = word.getBoundingClientRect();
+            return { x: (left + right) / 2, y: (top + bottom) / 2 };
+          })()`);
+          await doubleClick(point);
+        });
         assert.deepEqual(state(), { file: 'b.ts', text: 'export function foo() { return 2; }', sides });
       },
+      'a file opened after closing the peek is left alone': async () => {
+        await jump('foo()', () => press('Escape'));
+        assert.equal(await peekVisible(), false);
+        assert.ok(state().sides);
+        await sleep(1000);
+        await vscode.window.showTextDocument(vscode.Uri.joinPath(root, 'b.ts'));
+        await sleep(700);
+        assert.equal(state().sides, null);
+      },
+      'each reference is listed once': async () => {
+        await jump('foo()', async () => {
+          const total = await evaluate("document.querySelector('.reference-zone-widget .peekview-title').textContent");
+          assert.match(total, /\(3\)/);
+        });
+      },
       'reference in the same file stays in the diff': async () => {
-        await jump('foo()', 0);
+        await jump('foo()', choose('a.ts', 1));
         const { file, text, sides: same } = state();
         assert.deepEqual({ file, text }, { file: 'a.ts', text: "import { foo } from './b';" });
         assert.ok(same);
       },
       'reference in an unchanged file opens normally': async () => {
-        await jump('bar()', 2);
+        await jump('bar()', choose('c.ts', 1));
         assert.deepEqual(state(), { file: 'c.ts', text: 'export function bar() { return 1; }', sides: null });
       },
       'same file stays in the diff': async () => {
@@ -142,6 +251,19 @@ exports.run = async () => {
         console.log(`FAIL ${name} — ${title}\n${error.message}`);
       }
     }
+  }
+  if (process.env.DIFFDEF_SCREENSHOT) {
+    await run('workbench.action.closeAllEditors');
+    await gitlens(base, head)();
+    await sleep(1500);
+    const editor = vscode.window.activeTextEditor;
+    const at = editor.document.positionAt(editor.document.getText().indexOf('foo()') + 1);
+    editor.selection = new vscode.Selection(at, at);
+    await press('F12', shift);
+    await until('peek', peekVisible);
+    await sleep(1000);
+    const { data } = await send('Page.captureScreenshot', { format: 'png' });
+    require('node:fs').writeFileSync(process.env.DIFFDEF_SCREENSHOT, Buffer.from(data, 'base64'));
   }
   if (failed) throw new Error(`${failed} failed`);
 };

@@ -8,8 +8,8 @@ VS Code는 이동할 곳이 다른 파일에 있으면 diff를 벗어나 일반 
 
 1. 지금 보는 diff의 왼쪽과 오른쪽이 어느 commit인지 읽습니다.
 2. 커서가 있는 줄을 디스크의 파일에서 찾아 언어 서버에 정의나 참조 위치를 묻습니다.
-3. 결과가 여러 개면 목록에서 고릅니다. 변경된 파일이 위에 나옵니다.
-4. 고른 파일을 1번과 같은 기준의 diff로 엽니다.
+3. 결과가 여러 개면 VS Code 기본 참조 창(peek)을 띄웁니다. 주변 코드를 보면서 고를 수 있습니다.
+4. `Enter`나 더블클릭으로 고른 파일을 1번과 같은 기준의 diff로 엽니다.
 
 | 이동할 곳 | 결과 |
 | --- | --- |
@@ -35,7 +35,7 @@ VS Code는 이동할 곳이 다른 파일에 있으면 diff를 벗어나 일반 
 [Releases](https://github.com/Leewonchan14/diff-definition-vscode/releases)에서 VSIX를 받아 설치합니다.
 
 ```sh
-code --install-extension diff-definition-vscode-0.1.1.vsix
+code --install-extension diff-definition-vscode-0.1.2.vsix
 ```
 
 프로필을 쓴다면 `--profile <이름>`을 붙입니다.
@@ -51,7 +51,9 @@ code --install-extension diff-definition-vscode-0.1.1.vsix
 
 - `Cmd/Ctrl+클릭`과 hover는 바뀌지 않습니다.
 - commit끼리 비교한 화면에서는 정의와 참조를 **현재 디스크의 파일**에서 찾습니다. 지금 코드에 없는 줄에서는 동작하지 않습니다.
-- 참조는 VS Code 기본 참조 창이 아니라 목록으로 보여 줍니다. 기본 참조 창에서 고른 항목은 항상 일반 편집기로 열리기 때문입니다.
+- 참조 창에서 고른 파일은 VS Code가 일반 편집기로 연 직후 diff로 바뀌므로, 일반 편집기가 잠깐 보일 수 있습니다.
+- 참조 창의 미리보기는 diff가 아니라 현재 작업 파일의 코드입니다.
+- 참조 창에서 옆으로 열기를 쓰면 일반 편집기로 열립니다.
 - GitLens와 GitHub Pull Requests 확장의 내부 URI 형식을 읽으므로, 그 확장이 형식을 바꾸면 VS Code 기본 동작으로 돌아갑니다.
 
 ## 개발
@@ -59,7 +61,7 @@ code --install-extension diff-definition-vscode-0.1.1.vsix
 ```sh
 npm install
 npm run typecheck
-npm test               # 실제 VS Code와 GitLens로 통합 테스트
+npm test               # 실제 VS Code와 GitLens에 키 입력을 보내는 통합 테스트
 npm run package:vsix
 ```
 

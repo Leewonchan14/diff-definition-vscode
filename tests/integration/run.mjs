@@ -2,6 +2,7 @@
 // VSCODE_EXECUTABLE=<path> uses an installed VS Code instead of downloading one.
 import { execFileSync, spawnSync } from 'node:child_process';
 import { mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
+import { createServer } from 'node:net';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -62,12 +63,20 @@ try {
   const install = spawnSync(cli, [...dirs, '--install-extension', 'eamodio.gitlens'], { stdio: 'inherit' });
   if (install.status !== 0) throw new Error('GitLens install failed');
 
+  // The suite sends real keys and clicks through the DevTools protocol.
+  const port = await new Promise(resolve => {
+    const server = createServer().listen(0, '127.0.0.1', () => {
+      const { port } = server.address();
+      server.close(() => resolve(port));
+    });
+  });
+
   await runTests({
     vscodeExecutablePath,
     extensionDevelopmentPath: root,
     extensionTestsPath: path.join(root, 'tests/integration/suite.cjs'),
-    extensionTestsEnv: { DIFFDEF_COMMITS: JSON.stringify({ base, feature, head }) },
-    launchArgs: [repo, ...dirs, '--disable-workspace-trust', '--skip-welcome', '--skip-release-notes'],
+    extensionTestsEnv: { DIFFDEF_COMMITS: JSON.stringify({ base, feature, head }), DIFFDEF_CDP_PORT: String(port) },
+    launchArgs: [repo, ...dirs, `--remote-debugging-port=${port}`, '--disable-workspace-trust', '--skip-welcome', '--skip-release-notes'],
   });
 } finally {
   rmSync(temp, { recursive: true, force: true, maxRetries: 5, retryDelay: 200 });
