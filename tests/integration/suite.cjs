@@ -69,7 +69,7 @@ exports.run = async () => {
 
   let failed = 0;
   for (const [name, open, sides] of screens) {
-    const jump = async call => {
+    const jump = async (call, choose) => {
       await run('workbench.action.closeAllEditors');
       await open();
       await until('diff', () => input() instanceof vscode.TabInputTextDiff && vscode.window.activeTextEditor);
@@ -78,7 +78,15 @@ exports.run = async () => {
       const at = editor.document.positionAt(editor.document.getText().indexOf(call) + 1);
       editor.selection = new vscode.Selection(at, at);
       await sleep(200);
-      await run('diffDefinition.go');
+      if (choose === undefined) {
+        await run('diffDefinition.go');
+      } else {
+        const done = run('diffDefinition.references');
+        await sleep(1500);
+        for (let i = 0; i < choose; i++) await run('workbench.action.quickOpenSelectNext');
+        await run('workbench.action.acceptSelectedQuickOpenItem');
+        await done;
+      }
       await sleep(700);
     };
     const cases = {
@@ -102,6 +110,21 @@ exports.run = async () => {
       'added file opens normally': async () => {
         await jump('baz()');
         assert.deepEqual(state(), { file: 'd.ts', text: 'export function baz() { return 3; }', sides: null });
+      },
+      // foo: a.ts import, a.ts call, b.ts definition. bar: the same with c.ts, which is unchanged and so listed last.
+      'reference in a changed file opens as a diff with the same base': async () => {
+        await jump('foo()', 2);
+        assert.deepEqual(state(), { file: 'b.ts', text: 'export function foo() { return 2; }', sides });
+      },
+      'reference in the same file stays in the diff': async () => {
+        await jump('foo()', 0);
+        const { file, text, sides: same } = state();
+        assert.deepEqual({ file, text }, { file: 'a.ts', text: "import { foo } from './b';" });
+        assert.ok(same);
+      },
+      'reference in an unchanged file opens normally': async () => {
+        await jump('bar()', 2);
+        assert.deepEqual(state(), { file: 'c.ts', text: 'export function bar() { return 1; }', sides: null });
       },
       'same file stays in the diff': async () => {
         await jump('local()');

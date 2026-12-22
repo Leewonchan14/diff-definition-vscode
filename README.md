@@ -1,22 +1,23 @@
 # Diff Definition for VS Code
 
-diff를 보다가 **`F12`(정의로 이동)** 를 누르면, 이동한 파일도 일반 파일이 아니라 **같은 기준의 diff**로 여는 확장입니다.
+diff를 보다가 **`F12`(정의로 이동)** 나 **`Shift+F12`(참조 찾기)** 를 누르면, 이동한 파일도 일반 파일이 아니라 **같은 기준의 diff**로 여는 확장입니다.
 
-VS Code는 정의가 다른 파일에 있으면 diff를 벗어나 일반 편집기로 엽니다. commit끼리 비교한 화면에서는 언어 서버가 동작하지 않아 정의로 이동할 수도 없습니다. 이 확장은 두 경우를 모두 처리합니다.
+VS Code는 이동할 곳이 다른 파일에 있으면 diff를 벗어나 일반 편집기로 엽니다. commit끼리 비교한 화면에서는 언어 서버가 동작하지 않아 정의나 참조를 찾을 수도 없습니다. 이 확장은 두 경우를 모두 처리합니다.
 
 ## 동작
 
 1. 지금 보는 diff의 왼쪽과 오른쪽이 어느 commit인지 읽습니다.
-2. 커서가 있는 줄을 디스크의 파일에서 찾아 언어 서버에 정의 위치를 묻습니다.
-3. 정의가 있는 파일을 1번과 같은 기준의 diff로 엽니다.
+2. 커서가 있는 줄을 디스크의 파일에서 찾아 언어 서버에 정의나 참조 위치를 묻습니다.
+3. 결과가 여러 개면 목록에서 고릅니다. 변경된 파일이 위에 나옵니다.
+4. 고른 파일을 1번과 같은 기준의 diff로 엽니다.
 
-| 정의가 있는 곳 | 결과 |
+| 이동할 곳 | 결과 |
 | --- | --- |
-| 변경된 다른 파일 | 같은 기준의 diff로 열고 커서를 정의에 놓음 |
+| 변경된 다른 파일 | 같은 기준의 diff로 열고 커서를 그 위치에 놓음 |
 | 같은 파일 | 지금 diff 안에서 이동 |
 | 변경 없는 파일, 새로 추가된 파일, 이름이 바뀐 파일 | 일반 편집기로 열림 |
 
-뒤로 가기(`Go Back`)를 누르면 보던 diff로 돌아옵니다. diff가 아닌 화면의 `F12`는 그대로입니다.
+뒤로 가기(`Go Back`)를 누르면 보던 diff로 돌아옵니다. diff가 아닌 화면의 `F12`와 `Shift+F12`는 그대로입니다.
 
 ## 지원하는 diff
 
@@ -34,7 +35,7 @@ VS Code는 정의가 다른 파일에 있으면 diff를 벗어나 일반 편집�
 [Releases](https://github.com/Leewonchan14/diff-definition-vscode/releases)에서 VSIX를 받아 설치합니다.
 
 ```sh
-code --install-extension diff-definition-vscode-0.1.0.vsix
+code --install-extension diff-definition-vscode-0.1.1.vsix
 ```
 
 프로필을 쓴다면 `--profile <이름>`을 붙입니다.
@@ -44,13 +45,14 @@ code --install-extension diff-definition-vscode-0.1.0.vsix
 | 명령 | 기본 키 | 조건 |
 | --- | --- | --- |
 | `diffDefinition.go` | `F12` | `isInDiffEditor && editorTextFocus` |
+| `diffDefinition.references` | `Shift+F12` | `isInDiffEditor && editorTextFocus` |
 
 ## 제한
 
 - `Cmd/Ctrl+클릭`과 hover는 바뀌지 않습니다.
-- commit끼리 비교한 화면에서는 정의를 **현재 디스크의 파일**에서 찾습니다. 지금 코드에 없는 줄에서는 동작하지 않습니다.
-- 정의가 여러 개면 VS Code 기본 동작을 따르고, commit끼리 비교한 화면에서는 첫 번째 정의로 이동합니다.
-- GitLens와 GitHub Pull Requests 확장의 내부 URI 형식을 읽으므로, 그 확장이 형식을 바꾸면 일반 정의로 이동으로 돌아갑니다.
+- commit끼리 비교한 화면에서는 정의와 참조를 **현재 디스크의 파일**에서 찾습니다. 지금 코드에 없는 줄에서는 동작하지 않습니다.
+- 참조는 VS Code 기본 참조 창이 아니라 목록으로 보여 줍니다. 기본 참조 창에서 고른 항목은 항상 일반 편집기로 열리기 때문입니다.
+- GitLens와 GitHub Pull Requests 확장의 내부 URI 형식을 읽으므로, 그 확장이 형식을 바꾸면 VS Code 기본 동작으로 돌아갑니다.
 
 ## 개발
 

@@ -8,4 +8,5 @@ esbuild.mjs
 package-lock.json
 .gitignore
 **/*.vsix
+**/*.sha256
 **/*.map
